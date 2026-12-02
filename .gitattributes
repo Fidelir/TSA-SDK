@@ -1,0 +1,24 @@
+# Normalize line endings: the test corpus hashes sample inputs byte-exactly,
+# so CRLF checkouts on Windows must not change file contents.
+* text=auto eol=lf
+
+# Scripts must stay LF (CRLF breaks shebang lines and Bash).
+*.sh text eol=lf
+*.py text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.ps1 text eol=lf
+*.php text eol=lf
+*.go text eol=lf
+*.rs text eol=lf
+*.cs text eol=lf
+*.java text eol=lf
+
+# Binary fixtures and trust material: never touch bytes.
+*.bin binary
+*.der binary
+*.cer binary
+*.crt binary
+*.crl binary
+*.tst binary
+*.p7c binary

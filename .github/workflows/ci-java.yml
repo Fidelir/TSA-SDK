@@ -1,0 +1,61 @@
+name: CI — Java SDK
+
+on:
+  push:
+    paths:
+      - 'java/**'
+      - 'tests/**'
+      - '.github/workflows/ci-java.yml'
+  pull_request:
+    paths:
+      - 'java/**'
+      - 'tests/**'
+      - '.github/workflows/ci-java.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r tests/requirements.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'maven'
+      - name: Unit tests & library JAR
+        working-directory: java
+        run: mvn -B -q package
+      - name: Unity + corpus (synthetic PKI, no external network)
+        run: python3 tests/run_suite.py --lang java --suite unity,corpus --no-live-corpus
+
+  live:
+    # Live suites run against the production TSA: only from main, on schedule, or manually — never from pull requests.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r tests/requirements.txt
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'maven'
+      - name: Live + adversarial + in-memory SDK (trust.fidelir.com)
+        run: python3 tests/run_suite.py --lang java --suite live,adversarial,sdk

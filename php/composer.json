@@ -1,0 +1,21 @@
+{
+    "name": "fidelir/tsa-sdk",
+    "version": "1.0.0",
+    "description": "Embeddable RFC 3161 client and hardened local verifier SDK for Fidelir Trust Services public TSA",
+    "type": "library",
+    "license": "MIT",
+    "require": {
+        "php": ">=8.2",
+        "ext-curl": "*",
+        "ext-hash": "*",
+        "ext-openssl": "*"
+    },
+    "autoload": {
+        "psr-4": {
+            "Fidelir\\Tsa\\": "src/"
+        },
+        "files": [
+            "src/FidelirTsa.php"
+        ]
+    }
+}

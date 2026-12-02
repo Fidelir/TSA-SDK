@@ -1,0 +1,17 @@
+[package]
+name = "fidelir-tsa-harness"
+version = "1.0.0"
+edition = "2021"
+publish = false
+description = "Test harness: JSON CLI driver over the fidelir-tsa Rust SDK (not a product artifact)"
+
+[[bin]]
+name = "fidelir-tsa-harness"
+path = "src/main.rs"
+
+[dependencies]
+fidelir-tsa = { path = "../../../rust" }
+hex = "0.4"
+
+# Standalone workspace: keep the harness out of any parent workspace resolution.
+[workspace]

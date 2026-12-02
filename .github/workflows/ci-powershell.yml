@@ -1,0 +1,50 @@
+name: CI — PowerShell SDK
+
+on:
+  push:
+    paths:
+      - 'powershell/**'
+      - 'tests/**'
+      - '.github/workflows/ci-powershell.yml'
+  pull_request:
+    paths:
+      - 'powershell/**'
+      - 'tests/**'
+      - '.github/workflows/ci-powershell.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r tests/requirements.txt
+      - name: Validate module manifest
+        run: pwsh -NoProfile -Command "Test-ModuleManifest -Path powershell/FidelirTsa.psd1 | Out-Null"
+      - name: Unity + corpus (synthetic PKI, no external network)
+        run: python3 tests/run_suite.py --lang powershell --suite unity,corpus --no-live-corpus
+
+  live:
+    # Live suites run against the production TSA: only from main, on schedule, or manually — never from pull requests.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r tests/requirements.txt
+      - name: Live + adversarial + in-memory SDK (trust.fidelir.com)
+        run: python3 tests/run_suite.py --lang powershell --suite live,adversarial,sdk

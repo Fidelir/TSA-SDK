@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Fidelir Public TSA command-line tool: RFC 3161 stamp / verify with one JSON document on stdout.
+#
+# A standalone CLI (not one of the SDKs) built on Bash 3.2+, OpenSSL 1.1.1+/3.x, curl and POSIX awk.
+# It follows the harness contract in docs/sdk-contract.md §11 and the verification rules of the SDKs.
+#
+# Exit codes: 0 success, 1 usage / I/O / transport error, 2 verification failure.
+
+set -o pipefail
+ORIG_UMASK=$(umask)
+umask 077
+export LC_ALL=C
+unset CURL_HOME
+
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
+# shellcheck source=lib/config.sh
+source "$LIB_DIR/config.sh"
+# shellcheck source=lib/models.sh
+source "$LIB_DIR/models.sh"
+# shellcheck source=lib/der.sh
+source "$LIB_DIR/der.sh"
+# shellcheck source=lib/transport.sh
+source "$LIB_DIR/transport.sh"
+# shellcheck source=lib/verifier.sh
+source "$LIB_DIR/verifier.sh"
+# shellcheck source=lib/client.sh
+source "$LIB_DIR/client.sh"
+
+MODE="verify"
+WORK=""
+
+usage() {
+    cat >&2 <<'EOF'
+Usage:
+  fidelir-tsa stamp  (--file PATH | --text STRING | --digest HEX) [--out token.tst] [--tsa-url URL]
+                     [--policy OID] [--hash sha256|sha384|sha512] [--include-token-base64]
+  fidelir-tsa verify --token PATH (--file PATH | --text STRING | --digest HEX) [--nonce HEX] [--policy OID]
+                     [--ca PATH] [--ocsp-url URL] [--crl-url URL] [--offline-crl PATH] [--offline]
+                     [--allow-http] [--allow-private-network]
+EOF
+}
+
+cli_fail() {
+    local code="$1" cat="$2" step="$3" msg="$4"
+    if [[ "$MODE" == "stamp" ]]; then emit_stamp false "$code" "$cat" "$step" "$msg"; else emit_verify false "$code" "$cat" "$step" "$msg"; fi
+    exit "$code"
+}
+
+cleanup() { [[ -n "$WORK" && -d "$WORK" ]] && rm -rf -- "$WORK"; }
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+setup() {
+    local cmd
+    for cmd in openssl curl awk od; do
+        command -v "$cmd" >/dev/null 2>&1 || cli_fail 1 io cli "Required tool not found in PATH: $cmd"
+    done
+    WORK=$(mktemp -d "${TMPDIR:-/tmp}/fidelir-tsa.XXXXXX" 2>/dev/null) || cli_fail 1 io cli "Cannot create a private temporary directory"
+}
+
+# argparse treats a following word as a value unless it looks like an option.
+looks_like_option() {
+    [[ "${1:0:1}" == "-" && ${#1} -gt 1 && "$1" != *" "* ]] || return 1
+    [[ "$1" =~ ^-[0-9]+$ || "$1" =~ ^-[0-9]*\.[0-9]+$ ]] && return 1
+    return 0
+}
+
+OPT_TEXT="" OPT_FILE="" OPT_DIGEST="" OPT_INPUT_KIND="" OPT_INPUT_COUNT=0
+OPT_HAS_TEXT=0 OPT_HAS_FILE=0 OPT_HAS_DIGEST=0
+OPT_OUT="token.tst" OPT_TSA_URL="$DEFAULT_TSA_URL" OPT_POLICY="$DEFAULT_POLICY_OID" OPT_HASH="sha256" OPT_INCLUDE_B64=0
+OPT_TOKEN="" OPT_HAS_TOKEN=0 OPT_NONCE="" OPT_NONCE_SET=0 OPT_CA="" OPT_OCSP_URL="" OPT_OCSP_SET=0 OPT_CRL_URL="" OPT_CRL_SET=0
+OPT_OFFLINE_CRL="" OPT_OFFLINE=0 OPT_ALLOW_HTTP=0 OPT_ALLOW_PRIVATE=0 OPT_TIMEOUT="$HTTP_TIMEOUT_SECS"
+OPT_CA_FILE="" OPT_CRL_FILE=""
+
+parse_args() {
+    local arg name val has_val
+    local -a extra=()
+    while (( $# > 0 )); do
+        arg="$1"; shift
+        case "$arg" in
+            --*=*) name="${arg%%=*}" val="${arg#*=}" has_val=1 ;;
+            --*) name="$arg" val="" has_val=0 ;;
+            -h) name="--help" has_val=0 ;;
+            *) extra+=("$arg"); continue ;;
+        esac
+        case "$MODE:$name" in
+            *:--help) usage; exit 0 ;;
+            stamp:--file|stamp:--text|stamp:--digest|stamp:--out|stamp:--tsa-url|stamp:--policy|stamp:--hash|\
+            verify:--token|verify:--file|verify:--text|verify:--digest|verify:--nonce|verify:--policy|verify:--ca|\
+            verify:--ocsp-url|verify:--crl-url|verify:--offline-crl)
+                if (( ! has_val )); then
+                    if (( $# == 0 )) || looks_like_option "$1"; then cli_fail 1 usage cli "argument $name: expected one argument"; fi
+                    val="$1"; shift
+                fi
+                case "$name" in
+                    --file) OPT_FILE="$val" OPT_HAS_FILE=1 ;;
+                    --text) OPT_TEXT="$val" OPT_HAS_TEXT=1 ;;
+                    --digest) OPT_DIGEST="$val" OPT_HAS_DIGEST=1 ;;
+                    --out) OPT_OUT="$val" ;;
+                    --tsa-url) OPT_TSA_URL="$val" ;;
+                    --policy) OPT_POLICY="$val" ;;
+                    --hash) OPT_HASH="$val" ;;
+                    --token) OPT_TOKEN="$val" OPT_HAS_TOKEN=1 ;;
+                    --nonce) OPT_NONCE="$val" OPT_NONCE_SET=1 ;;
+                    --ca) OPT_CA="$val" ;;
+                    --ocsp-url) OPT_OCSP_URL="$val" OPT_OCSP_SET=1 ;;
+                    --crl-url) OPT_CRL_URL="$val" OPT_CRL_SET=1 ;;
+                    --offline-crl) OPT_OFFLINE_CRL="$val" ;;
+                esac
+                ;;
+            stamp:--include-token-base64|verify:--offline|verify:--allow-http|verify:--allow-private-network)
+                (( has_val )) && cli_fail 1 usage cli "argument $name: ignored explicit argument '$val'"
+                case "$name" in
+                    --include-token-base64) OPT_INCLUDE_B64=1 ;;
+                    --offline) OPT_OFFLINE=1 ;;
+                    --allow-http) OPT_ALLOW_HTTP=1 ;;
+                    --allow-private-network) OPT_ALLOW_PRIVATE=1 ;;
+                esac
+                ;;
+            *) extra+=("$arg") ;;
+        esac
+    done
+    if [[ "$MODE" == "verify" && "$OPT_HAS_TOKEN" != 1 ]]; then
+        cli_fail 1 usage cli "the following arguments are required: --token"
+    fi
+    if (( ${#extra[@]} > 0 )); then cli_fail 1 usage cli "unrecognized arguments: ${extra[*]}"; fi
+    OPT_INPUT_COUNT=$(( OPT_HAS_TEXT + OPT_HAS_FILE + OPT_HAS_DIGEST ))
+    (( OPT_HAS_TEXT )) && OPT_INPUT_KIND="text"
+    (( OPT_HAS_DIGEST )) && OPT_INPUT_KIND="digest"
+    (( OPT_HAS_FILE )) && OPT_INPUT_KIND="file"
+    return 0
+}
+
+# read_capped PATH LABEL DEST: copies at most MAX_FILE_BYTES (+1 to detect overflow).
+read_capped() {
+    local err size
+    if [[ -d "$1" ]]; then cli_fail 1 io input "Cannot read $2 file: Is a directory: '$1'"; fi
+    if ! err=$( { head -c "$(( MAX_FILE_BYTES + 1 ))" -- "$1" > "$3"; } 2>&1 ); then
+        cli_fail 1 io input "Cannot read $2 file: ${err#head: }"
+    fi
+    size=$(wc -c < "$3" | tr -d ' ')
+    (( size > MAX_FILE_BYTES )) && cli_fail 1 io input "$2 file exceeds $MAX_FILE_BYTES bytes"
+    return 0
+}
+
+open_inputs() {
+    local err
+    if (( OPT_HAS_DIGEST )); then
+        [[ "$OPT_DIGEST" =~ ^([0-9a-fA-F]{2})+$ ]] || cli_fail 1 usage cli "Invalid --digest hex: $(py_repr_text "$OPT_DIGEST")"
+        OPT_DIGEST_HEX=$(printf '%s' "$OPT_DIGEST" | tr 'A-F' 'a-f')
+    fi
+    if (( OPT_HAS_FILE )); then
+        [[ -d "$OPT_FILE" ]] && cli_fail 1 io input "Cannot read input file: Is a directory: '$OPT_FILE'"
+        if ! err=$( { : < "$OPT_FILE"; } 2>&1 ); then cli_fail 1 io input "Cannot read input file: ${err##*: }: '$OPT_FILE'"; fi
+    fi
+}
+
+run_stamp() {
+    MODE="stamp"
+    parse_args "$@"
+    setup
+    open_inputs
+    tsa_stamp
+}
+
+run_verify() {
+    MODE="verify"
+    parse_args "$@"
+    setup
+    read_capped "$OPT_TOKEN" token "$WORK/token.in"
+    if [[ -n "$OPT_CA" ]]; then read_capped "$OPT_CA" CA "$WORK/ca.in"; OPT_CA_FILE="$WORK/ca.in"; fi
+    if [[ -n "$OPT_OFFLINE_CRL" ]]; then read_capped "$OPT_OFFLINE_CRL" CRL "$WORK/crl.in"; OPT_CRL_FILE="$WORK/crl.in"; fi
+    open_inputs
+    TOKEN_HEX=$(hex_of_file "$WORK/token.in")
+    tsa_verify
+}
+
+case "${1:-}" in
+    "") cli_fail 1 usage cli "Subcommand required (stamp or verify)" ;;
+    -h|--help|help) usage; exit 0 ;;
+    stamp) shift; run_stamp "$@" ;;
+    verify) shift; run_verify "$@" ;;
+    *) cli_fail 1 usage cli "Unknown subcommand \"$1\" (expected stamp or verify)" ;;
+esac

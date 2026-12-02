@@ -1,0 +1,65 @@
+name: CI — Bash CLI (tools/cli-bash)
+
+on:
+  push:
+    paths:
+      - 'tools/cli-bash/**'
+      - 'tests/**'
+      - '.github/workflows/ci-bash.yml'
+  pull_request:
+    paths:
+      - 'tools/cli-bash/**'
+      - 'tests/**'
+      - '.github/workflows/ci-bash.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax check
+        run: for f in tools/cli-bash/fidelir-tsa tools/cli-bash/lib/*.sh; do bash -n "$f"; done
+      - name: ShellCheck
+        run: shellcheck -x -s bash -S warning -e SC2034,SC2154 tools/cli-bash/fidelir-tsa tools/cli-bash/lib/*.sh
+
+  offline:
+    # macOS ships Bash 3.2, LibreSSL and BWK awk: the oldest toolchain the CLI supports.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r tests/requirements.txt
+      - name: Toolchain
+        run: bash --version | head -1; openssl version; curl --version | head -1
+      - name: Unity + corpus (synthetic PKI, no external network)
+        run: python3 tests/run_suite.py --lang bash --suite unity,corpus --no-live-corpus
+
+  live:
+    # Live suites run against the production TSA: only from main, on schedule, or manually — never from pull requests.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r tests/requirements.txt
+      - name: Live + adversarial (trust.fidelir.com)
+        run: python3 tests/run_suite.py --lang bash --suite live,adversarial

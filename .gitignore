@@ -1,0 +1,19 @@
+# Generated tokens and downloaded PKI materials
+*.tst
+*.tsq
+*.tsr
+root.cer
+root.pem
+root.crl
+
+# Language dependencies and build outputs (SDKs and tests/harness/*)
+.venv/
+__pycache__/
+*.egg-info/
+vendor/
+node_modules/
+target/
+bin/
+obj/
+build/
+dist/

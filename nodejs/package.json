@@ -1,0 +1,14 @@
+{
+  "name": "fidelir-tsa-sdk",
+  "version": "1.0.0",
+  "description": "Embeddable RFC 3161 client and hardened local verifier SDK for Fidelir Trust Services public TSA",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  }
+}
